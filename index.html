@@ -2112,20 +2112,131 @@
       lastY: 0
     };
 
-    function showThreeFallback(message) {
+    let fallback2DState = { active: false, canvas: null, hitBoxes: [] };
+
+    function init2DAnatomyFallback() {
+      fallback2DState.active = true;
       const container = document.getElementById('three-canvas-container');
-      if (container) {
-        container.innerHTML = `<div class="h-full w-full flex flex-col items-center justify-center p-6 text-center text-slate-300 gap-2"><div class="text-sm font-semibold text-amber-300">3D Viewport Unavailable</div><p class="text-xs text-slate-400 max-w-md">${message}</p></div>`;
-      }
+      if (!container) return;
+      container.innerHTML = `
+        <div class="relative w-full h-full">
+          <canvas id="anatomy-2d-canvas" class="w-full h-full block cursor-pointer"></canvas>
+          <div class="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-amber-300 pointer-events-none">
+            2D Interactive Mode (WebGL unavailable on this browser)
+          </div>
+        </div>
+      `;
+      const canvas = document.getElementById('anatomy-2d-canvas');
+      fallback2DState.canvas = canvas;
+      canvas.addEventListener('click', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        const cx = e.clientX - rect.left;
+        const cy = e.clientY - rect.top;
+        for (let i = fallback2DState.hitBoxes.length - 1; i >= 0; i--) {
+          const hb = fallback2DState.hitBoxes[i];
+          const dx = cx - hb.x;
+          const dy = cy - hb.y;
+          if (dx * dx + dy * dy <= hb.r * hb.r) {
+            if (threeState.dissectMode) removeTissueById(hb.id);
+            else selectAnatomyStructure(hb.id);
+            return;
+          }
+        }
+      });
+      window.addEventListener('resize', draw2DAnatomy);
       renderAnatomyPills();
       const first = ANATOMY_DATA[appState.activeAnatomyRegion]?.structures?.[0];
       if (first) selectAnatomyStructure(first.id);
+      draw2DAnatomy();
+    }
+
+    function draw2DAnatomy() {
+      if (!fallback2DState.active || !fallback2DState.canvas) return;
+      const canvas = fallback2DState.canvas;
+      const container = document.getElementById('three-canvas-container');
+      const w = container.clientWidth || 640;
+      const h = container.clientHeight || 500;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext('2d');
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      ctx.fillStyle = '#070b14';
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle surgical grid
+      ctx.strokeStyle = 'rgba(30, 41, 59, 0.55)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx < w; gx += 36) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, h); ctx.stroke(); }
+      for (let gy = 0; gy < h; gy += 36) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke(); }
+
+      const regionData = ANATOMY_DATA[appState.activeAnatomyRegion];
+      if (!regionData) return;
+      const structs = regionData.structures || [];
+      const cx = w / 2;
+      const cy = h / 2;
+      const exp = threeState.explodeAmount * 55;
+      fallback2DState.hitBoxes = [];
+
+      const layerColors = {
+        bone: '#ede5d4',
+        muscle: '#e15b64',
+        neurovascular: '#facc15',
+        approach: '#22d3ee'
+      };
+
+      structs.forEach((st, idx) => {
+        if (!appState.layers[st.layer] || threeState.removedStructures.has(st.id)) return;
+        const angle = (idx / Math.max(structs.length, 1)) * Math.PI * 2 - Math.PI / 2;
+        const baseR = st.layer === 'bone' ? 35 : st.layer === 'muscle' ? 88 : st.layer === 'neurovascular' ? 132 : 155;
+        const dist = baseR + exp * (st.layer === 'bone' ? 0.3 : 1.1);
+        const px = cx + Math.cos(angle) * dist * 1.15;
+        const py = cy + Math.sin(angle) * dist * 0.82;
+        const isSel = st.id === appState.selectedStructureId;
+        const col = layerColors[st.layer] || '#cbd5e1';
+
+        // Connector line to center
+        ctx.strokeStyle = isSel ? 'rgba(34, 211, 238, 0.7)' : 'rgba(148, 163, 184, 0.2)';
+        ctx.lineWidth = isSel ? 2 : 1;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+
+        // Node shape
+        const nodeR = st.layer === 'bone' ? 24 : st.layer === 'muscle' ? 20 : 16;
+        ctx.beginPath();
+        ctx.arc(px, py, nodeR, 0, Math.PI * 2);
+        ctx.fillStyle = st.layer === 'approach' ? 'rgba(34, 211, 238, 0.22)' : col;
+        ctx.globalAlpha = st.layer === 'muscle' ? 0.85 : 0.95;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = isSel ? 3 : 1.5;
+        ctx.strokeStyle = isSel ? '#22d3ee' : '#0f172a';
+        ctx.stroke();
+
+        // Label pill
+        ctx.font = '600 11px Inter, system-ui, sans-serif';
+        const textW = ctx.measureText(st.name).width;
+        const lx = Math.max(8, Math.min(w - textW - 18, px - (textW + 14) / 2));
+        const ly = py + nodeR + 6;
+        ctx.fillStyle = isSel ? 'rgba(6, 182, 212, 0.92)' : 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(lx, ly, textW + 14, 20);
+        ctx.strokeStyle = isSel ? '#ffffff' : 'rgba(51, 65, 85, 0.9)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx, ly, textW + 14, 20);
+        ctx.fillStyle = isSel ? '#020617' : '#e2e8f0';
+        ctx.fillText(st.name, lx + 7, ly + 14);
+
+        fallback2DState.hitBoxes.push({ id: st.id, x: px, y: py, r: nodeR + 8 });
+      });
     }
 
     function initThreeIfNeeded() {
-      if (threeState.initialized) return;
+      if (threeState.initialized || fallback2DState.active) return;
       if (typeof THREE === 'undefined') {
-        showThreeFallback('Three.js failed to load. You can still inspect anatomical structures and danger zones on the right.');
+        init2DAnatomyFallback();
         return;
       }
       const container = document.getElementById('three-canvas-container');
@@ -2142,10 +2253,14 @@
         renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
       } catch (e1) {
         try {
-          renderer = new THREE.WebGLRenderer({ antialias: true });
+          renderer = new THREE.WebGLRenderer({ antialias: true, failIfMajorPerformanceCaveat: false });
         } catch (e2) {
-          showThreeFallback('WebGL context could not be initialized on this browser/device. Use the Structure Inspector on the right to review anatomical structures and danger zones.');
-          return;
+          try {
+            renderer = new THREE.WebGLRenderer({ antialias: false, failIfMajorPerformanceCaveat: false });
+          } catch (e3) {
+            init2DAnatomyFallback();
+            return;
+          }
         }
       }
       renderer.setSize(w, h);
@@ -2670,6 +2785,7 @@
         else removeTissueById(item.id);
       });
       renderAnatomyPills();
+      draw2DAnatomy();
     }
 
     function selectAnatomyRegion(region) {
@@ -2686,9 +2802,13 @@
         buildAnatomyScene(region);
         tryAutoLoadRegionModel(region);
       } else {
+        threeState.removedStructures.clear();
+        threeState.removedHistory = [];
+        updateDissectButtons();
         renderAnatomyPills();
         const first = ANATOMY_DATA[region]?.structures?.[0];
         if (first) selectAnatomyStructure(first.id);
+        draw2DAnatomy();
       }
     }
 
@@ -2706,6 +2826,7 @@
             m.visible = appState.layers[layer] && !threeState.removedStructures.has(m.userData.structureId);
           }
         });
+        draw2DAnatomy();
       });
     });
 
@@ -2726,6 +2847,7 @@
       document.getElementById('explode-val').textContent = `${pct}%`;
       threeState.explodeAmount = pct / 100;
       applyExplodeDissection();
+      draw2DAnatomy();
     });
 
     document.getElementById('toggle-labels-btn').addEventListener('click', (e) => {
@@ -2768,6 +2890,7 @@
         if (m.userData.structureId === sid) m.visible = false;
       });
       updateDissectButtons();
+      draw2DAnatomy();
       const pool = isExternalZAnatomy ? externalMeshesMeta : (ANATOMY_DATA[appState.activeAnatomyRegion].structures || []);
       const item = pool.find(s => s.id === sid);
       if (item) showToast(`Dissected: ${item.name}`);
@@ -2786,6 +2909,7 @@
         }
       });
       updateDissectButtons();
+      draw2DAnatomy();
       if (appState.selectedStructureId === sid) {
         if (isExternalZAnatomy) selectExternalStructure(sid);
         else selectAnatomyStructure(sid);
@@ -2816,6 +2940,7 @@
         m.visible = !!appState.layers[m.userData.layer];
       });
       updateDissectButtons();
+      draw2DAnatomy();
       if (isExternalZAnatomy) selectExternalStructure(appState.selectedStructureId);
       else selectAnatomyStructure(appState.selectedStructureId);
       showToast('All tissues restored');
@@ -2847,20 +2972,24 @@
     async function tryAutoLoadRegionModel(region) {
       if (!autoLoadModels || !threeState.initialized) return;
       if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
-      const modelUrl = REGION_MODEL_PATHS[region];
-      if (!modelUrl) return;
-      try {
-        const res = await fetch(modelUrl, { method: 'HEAD' });
-        if (!res.ok) return;
-        const loader = createConfiguredGLTFLoader();
-        loader.load(modelUrl, (gltf) => {
-          if (appState.activeAnatomyRegion === region) {
-            mountExternalModel(gltf.scene, modelUrl);
-          }
-        }, undefined, () => {
-          showToast(`Could not parse ${modelUrl} — showing built-in 3D anatomy`);
-        });
-      } catch (e) {}
+      const baseUrl = REGION_MODEL_PATHS[region];
+      if (!baseUrl) return;
+      const candidates = [baseUrl, `./orthoatlas-3d/models/${region}.glb`];
+      for (const modelUrl of candidates) {
+        try {
+          const res = await fetch(modelUrl, { method: 'HEAD' });
+          if (!res.ok) continue;
+          const loader = createConfiguredGLTFLoader();
+          loader.load(modelUrl, (gltf) => {
+            if (appState.activeAnatomyRegion === region) {
+              mountExternalModel(gltf.scene, modelUrl);
+            }
+          }, undefined, () => {
+            showToast(`Could not parse ${modelUrl} — showing built-in 3D anatomy`);
+          });
+          return;
+        } catch (e) {}
+      }
     }
 
     function inferLayerFromName(name) {
