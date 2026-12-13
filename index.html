@@ -167,6 +167,9 @@
             <span id="explode-val" class="text-cyan-300 font-semibold w-9 text-right">0%</span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
+            <button id="dissect-mode-btn" class="px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-rose-300 border border-rose-500/30 hover:bg-rose-500/15 transition" title="When ON, clicking any tissue in 3D removes it">Dissect Click: OFF</button>
+            <button id="dissect-undo-btn" class="hidden px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-200 border border-slate-700 hover:bg-slate-700 transition">Undo</button>
+            <button id="dissect-restore-btn" class="hidden px-2.5 py-1 rounded-lg font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 transition">Restore All (0)</button>
             <button id="toggle-labels-btn" class="px-2.5 py-1 rounded-lg font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 transition">Labels: ON</button>
             <button id="toggle-autorotate-btn" class="px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">Auto-Rotate: OFF</button>
           </div>
@@ -2094,6 +2097,9 @@
       explodeAmount: 0,
       showLabels: true,
       autoRotate: false,
+      dissectMode: false,
+      removedStructures: new Set(),
+      removedHistory: [],
       hoveredId: null,
       isDragging: false,
       dragMoved: false,
@@ -2211,8 +2217,13 @@
         const visibleMeshes = threeState.meshes.filter(m => m.visible);
         const hits = threeState.raycaster.intersectObjects(visibleMeshes, false);
         if (hits.length > 0 && hits[0].object.userData.structureId) {
-          if (isExternalZAnatomy) selectExternalStructure(hits[0].object.userData.structureId);
-          else selectAnatomyStructure(hits[0].object.userData.structureId);
+          const hitId = hits[0].object.userData.structureId;
+          if (threeState.dissectMode) {
+            removeTissueById(hitId);
+          } else {
+            if (isExternalZAnatomy) selectExternalStructure(hitId);
+            else selectAnatomyStructure(hitId);
+          }
         }
       });
 
@@ -2257,7 +2268,7 @@
 
       const htmlParts = [];
       threeState.pins.forEach(pin => {
-        if (!appState.layers[pin.layer]) return;
+        if (!appState.layers[pin.layer] || threeState.removedStructures.has(pin.structureId)) return;
         const vec = pin.pos.clone();
         // apply explode offset
         vec.addScaledVector(pin.explodeDir, threeState.explodeAmount * 1.1);
@@ -2362,6 +2373,9 @@
       }
       threeState.meshes = [];
       threeState.pins = [];
+      threeState.removedStructures.clear();
+      threeState.removedHistory = [];
+      updateDissectButtons();
 
       const BONE = 0xede5d4;
       const CARTILAGE = 0x7dd3fc;
@@ -2605,6 +2619,7 @@
         }
       });
 
+      const isRemoved = threeState.removedStructures.has(item.id);
       const card = document.getElementById('structure-inspector-card');
       card.innerHTML = `
         <div class="flex items-center justify-between gap-2">
@@ -2615,7 +2630,16 @@
         <div class="text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
           <strong class="text-slate-200">Key Approaches:</strong> ${item.approaches}
         </div>
+        <div class="pt-2">
+          <button id="inspector-dissect-btn" class="w-full py-1.5 rounded-lg text-xs font-semibold border transition ${isRemoved ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25' : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'}">
+            ${isRemoved ? 'Restore This Tissue' : 'Remove / Dissect This Tissue'}
+          </button>
+        </div>
       `;
+      document.getElementById('inspector-dissect-btn').addEventListener('click', () => {
+        if (threeState.removedStructures.has(item.id)) restoreTissueById(item.id);
+        else removeTissueById(item.id);
+      });
       renderAnatomyPills();
     }
 
@@ -2645,7 +2669,9 @@
         appState.layers[layer] = !appState.layers[layer];
         btn.classList.toggle('opacity-40', !appState.layers[layer]);
         threeState.meshes.forEach(m => {
-          if (m.userData.layer === layer) m.visible = appState.layers[layer];
+          if (m.userData.layer === layer) {
+            m.visible = appState.layers[layer] && !threeState.removedStructures.has(m.userData.structureId);
+          }
         });
       });
     });
@@ -2683,6 +2709,83 @@
       e.currentTarget.className = threeState.autoRotate
         ? 'px-2.5 py-1 rounded-lg font-medium bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 transition'
         : 'px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition';
+    });
+
+    function updateDissectButtons() {
+      const count = threeState.removedStructures.size;
+      const undoBtn = document.getElementById('dissect-undo-btn');
+      const restoreBtn = document.getElementById('dissect-restore-btn');
+      if (!undoBtn || !restoreBtn) return;
+      if (count > 0) {
+        undoBtn.classList.remove('hidden');
+        restoreBtn.classList.remove('hidden');
+        restoreBtn.textContent = `Restore All (${count})`;
+      } else {
+        undoBtn.classList.add('hidden');
+        restoreBtn.classList.add('hidden');
+      }
+    }
+
+    function removeTissueById(sid) {
+      if (!sid) return;
+      threeState.removedStructures.add(sid);
+      threeState.removedHistory = threeState.removedHistory.filter(x => x !== sid);
+      threeState.removedHistory.push(sid);
+      threeState.meshes.forEach(m => {
+        if (m.userData.structureId === sid) m.visible = false;
+      });
+      updateDissectButtons();
+      const pool = isExternalZAnatomy ? externalMeshesMeta : (ANATOMY_DATA[appState.activeAnatomyRegion].structures || []);
+      const item = pool.find(s => s.id === sid);
+      if (item) showToast(`Dissected: ${item.name}`);
+      if (appState.selectedStructureId === sid) {
+        if (isExternalZAnatomy) selectExternalStructure(sid);
+        else selectAnatomyStructure(sid);
+      }
+    }
+
+    function restoreTissueById(sid) {
+      threeState.removedStructures.delete(sid);
+      threeState.removedHistory = threeState.removedHistory.filter(x => x !== sid);
+      threeState.meshes.forEach(m => {
+        if (m.userData.structureId === sid) {
+          m.visible = !!appState.layers[m.userData.layer];
+        }
+      });
+      updateDissectButtons();
+      if (appState.selectedStructureId === sid) {
+        if (isExternalZAnatomy) selectExternalStructure(sid);
+        else selectAnatomyStructure(sid);
+      }
+    }
+
+    document.getElementById('dissect-mode-btn').addEventListener('click', (e) => {
+      threeState.dissectMode = !threeState.dissectMode;
+      e.currentTarget.textContent = `Dissect Click: ${threeState.dissectMode ? 'ON' : 'OFF'}`;
+      e.currentTarget.className = threeState.dissectMode
+        ? 'px-2.5 py-1 rounded-lg font-medium bg-rose-500 text-white border border-rose-400 shadow-lg shadow-rose-500/20 transition'
+        : 'px-2.5 py-1 rounded-lg font-medium bg-slate-800 text-rose-300 border border-rose-500/30 hover:bg-rose-500/15 transition';
+      showToast(threeState.dissectMode ? 'Dissect Mode ON: click any 3D tissue to remove it' : 'Dissect Mode OFF: click to inspect');
+    });
+
+    document.getElementById('dissect-undo-btn').addEventListener('click', () => {
+      const last = threeState.removedHistory.pop();
+      if (last) {
+        restoreTissueById(last);
+        showToast('Restored last dissected tissue');
+      }
+    });
+
+    document.getElementById('dissect-restore-btn').addEventListener('click', () => {
+      threeState.removedStructures.clear();
+      threeState.removedHistory = [];
+      threeState.meshes.forEach(m => {
+        m.visible = !!appState.layers[m.userData.layer];
+      });
+      updateDissectButtons();
+      if (isExternalZAnatomy) selectExternalStructure(appState.selectedStructureId);
+      else selectAnatomyStructure(appState.selectedStructureId);
+      showToast('All tissues restored');
     });
 
     // ==================== Z-ANATOMY GLB / GLTF / STL LOADER ====================
@@ -2738,6 +2841,9 @@
       }
       threeState.meshes = [];
       threeState.pins = [];
+      threeState.removedStructures.clear();
+      threeState.removedHistory = [];
+      updateDissectButtons();
       externalMeshesMeta = [];
       isExternalZAnatomy = true;
 
@@ -2825,13 +2931,23 @@
           m.material.emissiveIntensity = 0;
         }
       });
+      const isRemoved = threeState.removedStructures.has(item.id);
       document.getElementById('structure-inspector-card').innerHTML = `
         <div class="flex items-center justify-between gap-2">
           <h3 class="text-sm font-bold text-white">${item.name}</h3>
           <span class="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300">${item.layer}</span>
         </div>
         <p class="text-xs text-slate-300 leading-relaxed">${item.info}</p>
+        <div class="pt-2">
+          <button id="inspector-dissect-btn" class="w-full py-1.5 rounded-lg text-xs font-semibold border transition ${isRemoved ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25' : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'}">
+            ${isRemoved ? 'Restore This Tissue' : 'Remove / Dissect This Tissue'}
+          </button>
+        </div>
       `;
+      document.getElementById('inspector-dissect-btn').addEventListener('click', () => {
+        if (threeState.removedStructures.has(item.id)) restoreTissueById(item.id);
+        else removeTissueById(item.id);
+      });
       renderExternalPills();
     }
 
